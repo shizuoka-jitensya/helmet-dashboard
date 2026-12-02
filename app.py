@@ -25,8 +25,31 @@ pdfmetrics.registerFont(UnicodeCIDFont(JAPANESE_FONT))
 st.set_page_config(
     page_title="【組合員専用】静岡県内高校 自転車通学・ヘルメットアンケート閲覧システム",
     page_icon="🔒",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
+
+# スマホでサイドバー開閉ボタンを見やすく＆タップしやすくするCSS調整
+st.markdown("""
+<style>
+    /* スマホで左上のサイドバー開閉アイコンを大きく見やすくする */
+    [data-testid="collapsedControl"] {
+        background-color: #1E3A8A !important;
+        color: white !important;
+        border-radius: 6px !important;
+        padding: 4px !important;
+        margin-top: 4px !important;
+        margin-left: 4px !important;
+        z-index: 999999 !important;
+    }
+    [data-testid="collapsedControl"] svg {
+        fill: white !important;
+        color: white !important;
+        width: 24px !important;
+        height: 24px !important;
+    }
+</style>
+""", unsafe_allow_html=True)
 
 # 住所から判定する11地区定義
 AREA_RULES_ADDR = {
@@ -301,7 +324,7 @@ try:
         
         with st.form("login_form"):
             access_key_input = st.text_input("アクセスキーを入力してください（大文字・小文字どちらでも可）", type="password")
-            submit_btn = st.form_submit_button("ログイン")
+            submit_btn = st.form_submit_button("ログイン", use_container_width=True)
             
             if submit_btn:
                 cleaned_input = access_key_input.strip().upper()
@@ -339,16 +362,27 @@ try:
     store_id = str(store.get('店舗ID', '')).strip()
     access_key = str(store.get('アクセスキー', '')).strip().upper()
     
+    # サイドバー（PC用・詳細情報）
     st.sidebar.markdown(f"**ログイン店舗:** {store.get('店舗名', '組合員')}")
     st.sidebar.markdown(f"**店舗ID:** {store_id}")
     st.sidebar.markdown(f"**自地区:** {store.get('地区', '-')}地区")
-    if st.sidebar.button("ログアウト"):
+    if st.sidebar.button("ログアウト", key="sidebar_logout"):
         st.session_state.authenticated = False
         st.session_state.store_info = None
         st.rerun()
 
     st.title("🚲 静岡県内高校 自転車通学・ヘルメット着用状況ダッシュボード")
     st.caption("【組合員限定閲覧】（一般非公開情報）")
+
+    # スマホでも店舗情報とログアウトが確認できるコンパクトバー
+    top_info_col1, top_info_col2 = st.columns([4, 1])
+    with top_info_col1:
+        st.markdown(f"👤 **{store.get('店舗名', '組合員')}**（{store.get('地区', '-')}地区）")
+    with top_info_col2:
+        if st.button("ログアウト", key="main_logout", use_container_width=True):
+            st.session_state.authenticated = False
+            st.session_state.store_info = None
+            st.rerun()
 
     # ================= 学校名と住所・地区の照合 =================
     master_school_col = next((c for c in df_master.columns if "学校" in str(c)), None) if not df_master.empty else None
@@ -421,17 +455,7 @@ try:
     if is_admin:
         st.info("🛠 **【事務局管理者モード】** ログイン中")
 
-    # サイドバー絞り込み
-    st.sidebar.header("🔍 絞り込み検索")
-    area_list = ["すべての地区（全県）"] + list(AREA_RULES_ADDR.keys()) + ["その他", "要確認"]
-    default_index = 0
-    if store.get("地区") in AREA_RULES_ADDR:
-        default_index = area_list.index(store.get("地区"))
-
-    selected_area = st.sidebar.selectbox("地区を選択（他地区も参照可能）", area_list, index=default_index)
-    search_keyword = st.sidebar.text_input("学校名で検索")
-
-    # マニュアル表示
+    # マニュアル表示（サイドバー）
     if is_admin:
         with st.sidebar.expander("🛠️ 事務局・管理者用 運用マニュアル", expanded=False):
             st.markdown("""
@@ -447,14 +471,6 @@ try:
 2. **PDF保存**: 「回答PDFを保存・印刷」でA4サイズのシートを出力できます。
             """)
 
-    # データ絞り込み
-    filtered_survey = df_survey.copy()
-    if not filtered_survey.empty and survey_school_col:
-        if selected_area != "すべての地区（全県）":
-            filtered_survey = filtered_survey[filtered_survey["地区"] == selected_area]
-        if search_keyword:
-            filtered_survey = filtered_survey[filtered_survey[survey_school_col].astype(str).str.contains(search_keyword, na=False)]
-
     # サマリー表示
     col1, col2, col3, col4 = st.columns(4)
     total_responses = len(df_survey)
@@ -466,10 +482,34 @@ try:
         col2.metric("対象全高校数", f"{total_master} 校")
         col3.metric("全体回答率", f"{response_rate} %")
     else:
-        col2.metric("絞り込み表示数", f"{len(filtered_survey)} 校")
-        col3.metric("選択地区", selected_area)
+        col2.metric("対象全高校数", "-")
+        col3.metric("全体回答率", "-")
 
     col4.metric("ログインステータス", "認証済み")
+
+    st.markdown("---")
+
+    # ================= 📱 スマホ・PC共通 絞り込み検索ボックス =================
+    # スマホで左側のサイドバーを開かなくても、画面上で直接地区・学校名を選べるように配置
+    area_list = ["すべての地区（全県）"] + list(AREA_RULES_ADDR.keys()) + ["その他", "要確認"]
+    default_index = 0
+    if store.get("地区") in AREA_RULES_ADDR:
+        default_index = area_list.index(store.get("地区"))
+
+    st.markdown("### 🔍 地区・学校名の絞り込み")
+    filter_col1, filter_col2 = st.columns([1, 1])
+    with filter_col1:
+        selected_area = st.selectbox("地区を選択（他地区も参照可能）", area_list, index=default_index, key="main_area_select")
+    with filter_col2:
+        search_keyword = st.text_input("学校名で検索（一部入力でも可）", key="main_school_search")
+
+    # データ絞り込み
+    filtered_survey = df_survey.copy()
+    if not filtered_survey.empty and survey_school_col:
+        if selected_area != "すべての地区（全県）":
+            filtered_survey = filtered_survey[filtered_survey["地区"] == selected_area]
+        if search_keyword:
+            filtered_survey = filtered_survey[filtered_survey[survey_school_col].astype(str).str.contains(search_keyword, na=False)]
 
     st.markdown("---")
 
