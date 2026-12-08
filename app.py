@@ -124,6 +124,21 @@ def load_csv_data(url):
     except Exception:
         return pd.DataFrame()
 
+def load_access_log_data(store_url):
+    log_url = st.secrets.get("ACCESS_LOG_URL")
+    if log_url:
+        df_log = load_csv_data(log_url)
+        if not df_log.empty:
+            return df_log
+    if store_url and "/d/" in str(store_url):
+        try:
+            sheet_id = str(store_url).split("/d/")[1].split("/")[0]
+            gviz_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet=%E3%82%A2%E3%82%AF%E3%82%BB%E3%82%B9%E3%83%AD%E3%82%B0"
+            return load_csv_data(gviz_url)
+        except Exception:
+            return pd.DataFrame()
+    return pd.DataFrame()
+
 def get_area_by_address_only(address_text, default_area="要確認"):
     if pd.isna(address_text):
         return default_area
@@ -450,10 +465,72 @@ try:
     if not df_survey.empty and survey_school_col:
         df_survey["地区"] = df_survey.apply(judge_survey_area_by_address, axis=1)
 
-    # 事務局管理者モード
+    # ================= 🛡️ 事務局（Z001）専用セキュリティ監視（一般組合員には非表示） =================
     is_admin = store_id.upper() == "Z001" or access_key in ["Z001", "HV4F6HB", "ADMIN123"]
     if is_admin:
-        st.info("🛠 **【事務局管理者モード】** ログイン中")
+        st.info("🛠 **【事務局管理者モード】** ログイン中（セキュリティ監視は事務局のみに表示されます）")
+
+        # 1. 累計ログイン回数10回以上の店舗チェック（Z001は除外）
+        high_count_stores = pd.DataFrame()
+        if not df_stores.empty and "ログイン回数" in df_stores.columns and "店舗ID" in df_stores.columns:
+            temp_stores = df_stores.copy()
+            temp_stores["ログイン回数_num"] = pd.to_numeric(temp_stores["ログイン回数"], errors="coerce").fillna(0)
+            temp_stores["ID_CLEAN"] = temp_stores["店舗ID"].astype(str).str.strip().str.upper()
+            high_count_stores = temp_stores[
+                (temp_stores["ID_CLEAN"] != "Z001") &
+                (temp_stores["ログイン回数_num"] >= 10)
+            ]
+
+        # 2. 短期間（直近24時間以内）に3回以上ログインしたアカウントチェック（Z001は除外）
+        recent_burst_rows = []
+        df_logs = load_access_log_data(store_url)
+        if not df_logs.empty:
+            ts_col = next((c for c in df_logs.columns if "タイムスタンプ" in str(c) or "日時" in str(c)), None)
+            id_col = next((c for c in df_logs.columns if "店舗ID" in str(c)), None)
+            name_col = next((c for c in df_logs.columns if "店舗名" in str(c)), None)
+            if ts_col and id_col:
+                now_naive = datetime.now(JST).replace(tzinfo=None)
+                cutoff = now_naive - timedelta(hours=24)
+                parsed_logs = []
+                for _, lrow in df_logs.iterrows():
+                    lid = str(lrow[id_col]).strip().upper()
+                    if not lid or lid in {"NAN", "NONE", "Z001"}:
+                        continue
+                    try:
+                        dt_val = pd.to_datetime(lrow[ts_col], errors="coerce")
+                        if pd.notna(dt_val):
+                            dt_naive = dt_val.to_pydatetime().replace(tzinfo=None)
+                            if dt_naive >= cutoff:
+                                lname = str(lrow[name_col]).strip() if name_col and pd.notna(lrow[name_col]) else ""
+                                parsed_logs.append((lid, lname, dt_naive))
+                    except Exception:
+                        pass
+
+                if parsed_logs:
+                    df_recent = pd.DataFrame(parsed_logs, columns=["店舗ID", "店舗名", "日時"])
+                    grouped = df_recent.groupby("店舗ID").agg(
+                        直近24時間回数=("日時", "count"),
+                        店舗名=("店舗名", "last"),
+                        最新アクセス=("日時", "max")
+                    ).reset_index()
+                    burst_df = grouped[grouped["直近24時間回数"] >= 3]
+                    for _, brow in burst_df.iterrows():
+                        recent_burst_rows.append({
+                            "店舗ID": brow["店舗ID"],
+                            "店舗名": brow["店舗名"],
+                            "直近24時間ログイン回数": int(brow["直近24時間回数"]),
+                            "最新アクセス日時": brow["最新アクセス"].strftime("%Y/%m/%d %H:%M:%S")
+                        })
+
+        if not high_count_stores.empty or recent_burst_rows:
+            with st.expander("🚨 【セキュリティ警告】不審なアクセス頻度が検知されました（クリックして詳細確認）", expanded=True):
+                if recent_burst_rows:
+                    st.error("⚠️ **短期間連続アクセス警告**：直近24時間以内に **3回以上** ログインしている店舗があります（アクセスキー共有・不正試行の可能性）。")
+                    st.dataframe(pd.DataFrame(recent_burst_rows), use_container_width=True, hide_index=True)
+                if not high_count_stores.empty:
+                    st.warning("⚠️ **累計ログイン回数警告**：累計ログイン回数が **10回以上** に達している店舗があります（キー漏洩・外部利用の可能性）。")
+                    warn_cols = [c for c in ["店舗ID", "店舗名", "地区", "ログイン回数", "最終ログイン日時"] if c in high_count_stores.columns]
+                    st.dataframe(high_count_stores[warn_cols], use_container_width=True, hide_index=True)
 
     # マニュアル表示（サイドバー）
     if is_admin:
@@ -461,6 +538,7 @@ try:
             st.markdown("""
             ### 🛠️ 事務局管理者マニュアル
 - **参照用シート**: `組合員向け集計シート` の **「作業用_地区別ベース_修正済み」** および **「送付先学校一覧」** を参照しています。
+- **セキュリティ監視**: 事務局（Z001）ログイン時のみ、直近24時間3回以上・累計10回以上の店舗を自動警告します。
 - **データ修正**: 元データを直接触らず、`組合員向け集計シート` 側で手動修正・反映が可能です。
             """)
     else:
@@ -591,7 +669,7 @@ try:
                 lambda x: "回答済み" if normalize_school_name(x) in answered_set else "未回答"
             )
             df_unanswered = df_master[df_master["回答ステータス"] == "未回答"]
-            if selected_area != "すべての地区（全県）":
+            if selected_area not in ["すべての地区（全県）"]:
                 df_unanswered = df_unanswered[df_unanswered["地区"] == selected_area]
 
             st.warning(f"現在、対象 {len(df_master)} 校中 **{len(df_unanswered)} 校** が未回答です。")
